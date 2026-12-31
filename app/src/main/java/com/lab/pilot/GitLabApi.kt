@@ -52,6 +52,66 @@ object GitLabApi {
         }
     }
 
+    suspend fun importProject(
+        token: String,
+        name: String,
+        importUrl: String,
+        visibility: String,
+        mirror: Boolean
+    ): GlProject = withContext(Dispatchers.IO) {
+        val json = JSONObject().apply {
+            put("name", name)
+            put("import_url", importUrl)
+            put("visibility", visibility)
+            put("mirror", mirror)
+        }.toString()
+        val (code, text) = request(token, "/projects", "POST", json)
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+        val o = JSONObject(text)
+        GlProject(
+            id = o.getLong("id"),
+            name = o.getString("name"),
+            pathWithNs = o.getString("path_with_namespace"),
+            defaultBranch = o.optString("default_branch", "main").ifBlank { "main" }
+        )
+    }
+
+    suspend fun getMirrorInfo(token: String, projectId: Long): GlMirrorInfo =
+        withContext(Dispatchers.IO) {
+            val (code, text) = request(token, "/projects/$projectId")
+            if (code !in 200..299) throw Exception("HTTP $code: $text")
+            val o = JSONObject(text)
+            GlMirrorInfo(
+                mirror = o.optBoolean("mirror", false),
+                mirrorTriggerBuilds = o.optBoolean("mirror_trigger_builds", false),
+                importUrl = o.optString("import_url", ""),
+                importStatus = o.optString("import_status", "none"),
+                importError = o.optString("import_error", "").let { if (it == "null") "" else it }
+            )
+        }
+
+    suspend fun updateMirrorSettings(
+        token: String,
+        projectId: Long,
+        importUrl: String?,
+        mirror: Boolean,
+        mirrorTriggerBuilds: Boolean
+    ): Unit = withContext(Dispatchers.IO) {
+        val json = JSONObject().apply {
+            if (!importUrl.isNullOrBlank()) put("import_url", importUrl)
+            put("mirror", mirror)
+            put("mirror_trigger_builds", mirrorTriggerBuilds)
+        }.toString()
+        val (code, text) = request(token, "/projects/$projectId", "PUT", json)
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+    }
+
+    suspend fun triggerMirrorPull(token: String, projectId: Long): Unit =
+        withContext(Dispatchers.IO) {
+            val (code, text) = request(token, "/projects/$projectId/mirror/pull", "POST", "{}")
+            if (code !in 200..299) throw Exception("HTTP $code: $text")
+        }
+
     suspend fun getBranches(token: String, projectId: Long): List<String> =
         withContext(Dispatchers.IO) {
             val (code, text) = request(

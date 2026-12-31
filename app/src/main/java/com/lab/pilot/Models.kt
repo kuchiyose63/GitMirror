@@ -48,8 +48,13 @@ data class VersionLog(
 val VERSION_HISTORY = listOf(
     VersionLog(
         version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+        title = "Auto-Extract ZIP & Install APK",
+        detail = "Tambah ArtifactInstaller.kt + FileProvider: unduh artifact ZIP, ekstrak file .apk otomatis, dan langsung buka installer Android dari dalam aplikasi."
+    ),
+    VersionLog(
+        version = "v1.7.0",
         title = "CI/CD Variables Manager",
-        detail = "Tambah layar VariablesScreen.kt untuk lihat, tambah, edit, hapus, serta toggle Protected/Masked CI/CD Variables langsung dari LabPilot."
+        detail = "Tambah layar VariablesScreen.kt untuk lihat, tambah, edit, hapus, serta toggle Protected/Masked CI/CD Variables."
     ),
     VersionLog(
         version = "v1.6.0",

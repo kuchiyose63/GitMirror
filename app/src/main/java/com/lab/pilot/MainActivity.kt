@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
@@ -93,6 +94,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -150,7 +152,9 @@ fun LabPilotApp() {
 
     var projects by remember { mutableStateOf<List<GlProject>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf<String?>(null) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var apkPickerList by remember { mutableStateOf<List<File>>(emptyList()) }
 
     var currentPath by remember { mutableStateOf("") }
     var treeItems by remember { mutableStateOf<List<GlTreeItem>>(emptyList()) }
@@ -239,6 +243,56 @@ fun LabPilotApp() {
         }
     }
 
+    fun triggerApkInstall(file: File) {
+        runCatching {
+            val started = ArtifactInstaller.launchApkInstaller(context, file)
+            if (!started) {
+                Toast.makeText(
+                    context,
+                    "Izinkan LabPilot untuk menginstal aplikasi tidak dikenal, lalu tekan Install lagi.",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }.onFailure {
+            Toast.makeText(context, "Gagal buka installer: ${it.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    fun installArtifact(proj: GlProject, job: GlJob) {
+        scope.launch {
+            loading = true
+            errorMsg = null
+            statusBanner = "Menyiapkan artifact..."
+            when (val res = ArtifactInstaller.downloadAndExtractApk(
+                context = context,
+                token = token,
+                project = proj,
+                job = job,
+                onStatus = { statusBanner = it }
+            )) {
+                is ArtifactResult.ReadyToInstall -> {
+                    if (res.apkFiles.size == 1) {
+                        triggerApkInstall(res.apkFiles.first())
+                    } else {
+                        apkPickerList = res.apkFiles
+                    }
+                }
+                is ArtifactResult.NoApkFound -> {
+                    Toast.makeText(
+                        context,
+                        "Tidak ada file .apk di dalam ZIP. Gunakan tombol Unduh ZIP.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                is ArtifactResult.Error -> {
+                    errorMsg = res.message
+                }
+            }
+            statusBanner = null
+            loading = false
+        }
+    }
+
     val hasActivePipeline = pipelines.any {
         it.status.lowercase() in listOf("running", "pending", "created", "preparing")
     }
@@ -256,6 +310,7 @@ fun LabPilotApp() {
     BackHandler(enabled = true) {
         when {
             branchMenuExpanded -> branchMenuExpanded = false
+            apkPickerList.isNotEmpty() -> apkPickerList = emptyList()
             tabIndex == 2 && showVariables -> showVariables = false
             tabIndex == 2 && viewingJob != null -> viewingJob = null
             tabIndex == 2 && selectedPipeline != null -> selectedPipeline = null
@@ -278,6 +333,31 @@ fun LabPilotApp() {
     LaunchedEffect(token) { if (token.isNotBlank()) loadProjects(token) }
 
     if (showAboutDialog) AboutDialog(onDismiss = { showAboutDialog = false })
+
+    if (apkPickerList.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { apkPickerList = emptyList() },
+            title = { Text("Pilih APK untuk Di-install") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    apkPickerList.forEach { file ->
+                        OutlinedButton(
+                            onClick = {
+                                apkPickerList = emptyList()
+                                triggerApkInstall(file)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(file.name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { apkPickerList = emptyList() }) { Text("Tutup") }
+            }
+        )
+    }
 
     if (showSetPinDialog) {
         var newPin by remember { mutableStateOf("") }
@@ -490,6 +570,14 @@ fun LabPilotApp() {
     ) { padding ->
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
             if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            statusBanner?.let {
+                Text(
+                    text = it,
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+            }
             errorMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) }
 
             if (token.isBlank() && tabIndex != 3) {
@@ -637,7 +725,7 @@ fun LabPilotApp() {
                             job = job,
                             rawLog = jobLogText,
                             statusColorValue = statusColor(job.status),
-                            onDownloadArtifact = { downloadArtifact(proj, job) }
+                            onDownloadArtifact = { installArtifact(proj, job) }
                         )
                     } else if (selectedPipeline != null) {
                         val pl = selectedPipeline!!
@@ -654,13 +742,16 @@ fun LabPilotApp() {
                                             Text(job.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                             Text("Stage: ${job.stage} • ${job.status.uppercase()}", color = statusColor(job.status), style = MaterialTheme.typography.bodySmall)
                                             Spacer(Modifier.height(8.dp))
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 OutlinedButton(onClick = { loadJobLog(proj, job) }, modifier = Modifier.weight(1f)) {
                                                     Icon(Icons.Default.Terminal, null); Spacer(Modifier.width(4.dp)); Text("Log")
                                                 }
                                                 if (job.hasArtifacts) {
-                                                    Button(onClick = { downloadArtifact(proj, job) }, modifier = Modifier.weight(1f)) {
-                                                        Icon(Icons.Default.Download, null); Spacer(Modifier.width(4.dp)); Text("Unduh")
+                                                    OutlinedButton(onClick = { downloadArtifact(proj, job) }) {
+                                                        Icon(Icons.Default.Download, null); Spacer(Modifier.width(4.dp)); Text("ZIP")
+                                                    }
+                                                    Button(onClick = { installArtifact(proj, job) }) {
+                                                        Icon(Icons.Default.InstallMobile, null); Spacer(Modifier.width(4.dp)); Text("Install")
                                                     }
                                                 }
                                             }
@@ -693,9 +784,7 @@ fun LabPilotApp() {
                                     Spacer(Modifier.width(6.dp))
                                     Text("Run ($activeBranch)")
                                 }
-                                OutlinedButton(
-                                    onClick = { showVariables = true }
-                                ) {
+                                OutlinedButton(onClick = { showVariables = true }) {
                                     Icon(Icons.Default.Tune, null)
                                     Spacer(Modifier.width(6.dp))
                                     Text("Vars")

@@ -31,6 +31,14 @@ data class GlJob(
     val webUrl: String
 )
 
+data class GlVariable(
+    val key: String,
+    val value: String,
+    val protected: Boolean = false,
+    val masked: Boolean = false,
+    val environmentScope: String = "*"
+)
+
 data class VersionLog(
     val version: String,
     val title: String,
@@ -40,13 +48,18 @@ data class VersionLog(
 val VERSION_HISTORY = listOf(
     VersionLog(
         version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+        title = "CI/CD Variables Manager",
+        detail = "Tambah layar VariablesScreen.kt untuk lihat, tambah, edit, hapus, serta toggle Protected/Masked CI/CD Variables langsung dari LabPilot."
+    ),
+    VersionLog(
+        version = "v1.6.0",
         title = "Modularisasi Kode",
-        detail = "Pecah MainActivity.kt menjadi Models.kt, SecureStorage.kt, GitLabApi.kt, LabPilotDialogs.kt, dan LogViewerScreen.kt agar lebih rapi dan mudah diedit dari HP."
+        detail = "Pecah MainActivity.kt menjadi Models.kt, SecureStorage.kt, GitLabApi.kt, LabPilotDialogs.kt, dan LogViewerScreen.kt."
     ),
     VersionLog(
         version = "v1.5.0",
         title = "Log Cleaner",
-        detail = "Pisah layar log ke LogViewerScreen.kt: tambah pembersih kode warna ANSI, filter cepat ERROR/FAILED dengan hitungan baris, pencarian di log, serta tombol lompat Ke Atas / Ke Bawah."
+        detail = "Pisah layar log ke LogViewerScreen.kt: hapus kode ANSI, filter cepat ERROR/FAILED, pencarian di log, serta tombol Ke Atas / Ke Bawah."
     ),
     VersionLog(
         version = "v1.4.0",
@@ -56,12 +69,12 @@ val VERSION_HISTORY = listOf(
     VersionLog(
         version = "v1.3.0",
         title = "Enkripsi Token & PIN Lock",
-        detail = "Token GitLab (glpat-...) kini dienkripsi via Android Keystore (AES/GCM), ditambah opsi PIN Lock 4-6 digit dengan SHA-256 salted hash."
+        detail = "Token GitLab dienkripsi via Android Keystore (AES/GCM), ditambah opsi PIN Lock 4-6 digit dengan SHA-256 salted hash."
     ),
     VersionLog(
         version = "v1.2.0",
         title = "File Manager & Branch Switcher",
-        detail = "Tambah dropdown ganti branch, buat file baru, hapus file dengan konfirmasi, serta pembacaan CHANGELOG.md otomatis dari assets."
+        detail = "Tambah dropdown ganti branch, buat file baru, hapus file dengan konfirmasi, serta pembacaan CHANGELOG.md dari assets."
     ),
     VersionLog(
         version = "v1.1.0",

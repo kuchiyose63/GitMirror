@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -144,6 +145,9 @@ fun LabPilotApp() {
     var showSetPinDialog by remember { mutableStateOf(false) }
     var fileToDelete by remember { mutableStateOf<GlTreeItem?>(null) }
 
+    var showVariables by remember { mutableStateOf(false) }
+    var varsRefreshTick by remember { mutableIntStateOf(0) }
+
     var projects by remember { mutableStateOf<List<GlProject>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -238,9 +242,9 @@ fun LabPilotApp() {
     val hasActivePipeline = pipelines.any {
         it.status.lowercase() in listOf("running", "pending", "created", "preparing")
     }
-    LaunchedEffect(tabIndex, activeProject, hasActivePipeline) {
+    LaunchedEffect(tabIndex, activeProject, hasActivePipeline, showVariables) {
         val proj = activeProject
-        if (tabIndex == 2 && proj != null && hasActivePipeline) {
+        if (tabIndex == 2 && !showVariables && proj != null && hasActivePipeline) {
             delay(5000)
             loadPipelines(proj, silent = true)
             selectedPipeline?.let { pl ->
@@ -252,6 +256,7 @@ fun LabPilotApp() {
     BackHandler(enabled = true) {
         when {
             branchMenuExpanded -> branchMenuExpanded = false
+            tabIndex == 2 && showVariables -> showVariables = false
             tabIndex == 2 && viewingJob != null -> viewingJob = null
             tabIndex == 2 && selectedPipeline != null -> selectedPipeline = null
             tabIndex == 1 && editingFile != null -> editingFile = null
@@ -332,7 +337,7 @@ fun LabPilotApp() {
             title = { Text("Buat File Baru") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Folder: /${currentPath} • Branch: $activeBranch", style = MaterialTheme.typography.bodySmall)
+                    Text("Folder: /$currentPath • Branch: $activeBranch", style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(
                         value = newFileName,
                         onValueChange = { newFileName = it },
@@ -422,6 +427,7 @@ fun LabPilotApp() {
             TopAppBar(
                 title = {
                     val label = when {
+                        showVariables && tabIndex == 2 -> "CI/CD Variables"
                         viewingJob != null && tabIndex == 2 -> "Log: ${viewingJob!!.name}"
                         selectedPipeline != null && tabIndex == 2 -> "Jobs #${selectedPipeline!!.id}"
                         else -> activeProject?.name ?: "LabPilot"
@@ -429,7 +435,9 @@ fun LabPilotApp() {
                     Text(label)
                 },
                 navigationIcon = {
-                    if (viewingJob != null && tabIndex == 2) {
+                    if (showVariables && tabIndex == 2) {
+                        IconButton(onClick = { showVariables = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali") }
+                    } else if (viewingJob != null && tabIndex == 2) {
                         IconButton(onClick = { viewingJob = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali") }
                     } else if (selectedPipeline != null && tabIndex == 2) {
                         IconButton(onClick = { selectedPipeline = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali") }
@@ -440,7 +448,9 @@ fun LabPilotApp() {
                         IconButton(onClick = { showNewFileDialog = true }) { Icon(Icons.Default.Add, "Buat File Baru") }
                         IconButton(onClick = { loadTree(activeProject!!, currentPath) }) { Icon(Icons.Default.Refresh, "Refresh Files") }
                     } else if (activeProject != null && tabIndex == 2) {
-                        if (viewingJob != null) {
+                        if (showVariables) {
+                            IconButton(onClick = { varsRefreshTick++ }) { Icon(Icons.Default.Refresh, "Refresh Variables") }
+                        } else if (viewingJob != null) {
                             IconButton(onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("GitLab Job Log", LogCleaner.clean(jobLogText, true)))
@@ -470,7 +480,7 @@ fun LabPilotApp() {
                 )
                 NavigationBarItem(
                     selected = tabIndex == 2,
-                    onClick = { tabIndex = 2; activeProject?.let { loadPipelines(it) } },
+                    onClick = { tabIndex = 2; showVariables = false; activeProject?.let { loadPipelines(it) } },
                     icon = { Icon(Icons.Default.PlayCircle, null) },
                     label = { Text("Pipelines") }
                 )
@@ -508,6 +518,7 @@ fun LabPilotApp() {
                                 currentPath = ""
                                 selectedPipeline = null
                                 viewingJob = null
+                                showVariables = false
                                 loadBranches(p)
                                 loadTree(p, "", p.defaultBranch)
                                 tabIndex = 1
@@ -614,6 +625,12 @@ fun LabPilotApp() {
                     val proj = activeProject
                     if (proj == null) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Pilih proyek dulu di tab Projects") }
+                    } else if (showVariables) {
+                        VariablesScreen(
+                            token = token,
+                            project = proj,
+                            refreshTrigger = varsRefreshTick
+                        )
                     } else if (viewingJob != null) {
                         val job = viewingJob!!
                         LogViewerScreen(
@@ -654,20 +671,36 @@ fun LabPilotApp() {
                         }
                     } else {
                         Column(Modifier.fillMaxSize().padding(12.dp)) {
-                            Button(
-                                onClick = {
-                                    scope.launch {
-                                        loading = true; errorMsg = null
-                                        try {
-                                            GitLabApi.triggerPipeline(token, proj.id, activeBranch)
-                                            Toast.makeText(context, "Pipeline dimulai!", Toast.LENGTH_SHORT).show()
-                                            loadPipelines(proj)
-                                        } catch (e: Exception) { errorMsg = e.message }
-                                        finally { loading = false }
-                                    }
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) { Icon(Icons.Default.PlayArrow, null); Spacer(Modifier.width(8.dp)); Text("Run Pipeline ($activeBranch)") }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        scope.launch {
+                                            loading = true; errorMsg = null
+                                            try {
+                                                GitLabApi.triggerPipeline(token, proj.id, activeBranch)
+                                                Toast.makeText(context, "Pipeline dimulai!", Toast.LENGTH_SHORT).show()
+                                                loadPipelines(proj)
+                                            } catch (e: Exception) { errorMsg = e.message }
+                                            finally { loading = false }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.PlayArrow, null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Run ($activeBranch)")
+                                }
+                                OutlinedButton(
+                                    onClick = { showVariables = true }
+                                ) {
+                                    Icon(Icons.Default.Tune, null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Vars")
+                                }
+                            }
                             Spacer(Modifier.height(10.dp))
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(pipelines) { pl ->
@@ -737,7 +770,7 @@ fun LabPilotApp() {
                                 onClick = {
                                     SecureStorage.clearToken(prefs)
                                     token = ""; projects = emptyList(); activeProject = null
-                                    selectedPipeline = null; viewingJob = null
+                                    selectedPipeline = null; viewingJob = null; showVariables = false
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("Hapus Token") }

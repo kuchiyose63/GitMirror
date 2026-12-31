@@ -30,10 +30,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
@@ -49,6 +52,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -133,8 +138,13 @@ data class VersionLog(
 private val VERSION_HISTORY = listOf(
     VersionLog(
         version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+        title = "File Manager & Branch Switcher",
+        detail = "Tambah dropdown ganti branch, buat file baru, hapus file dengan konfirmasi, serta pembacaan CHANGELOG.md otomatis dari assets."
+    ),
+    VersionLog(
+        version = "v1.1.0",
         title = "Jobs Log & Download Artifact",
-        detail = "Tambah daftar job per pipeline, viewer log console monospace dengan refresh & copy, tombol Retry/Cancel pipeline, auto-refresh saat build berjalan, serta unduh artifact APK langsung lewat DownloadManager."
+        detail = "Tambah daftar job per pipeline, viewer log console monospace dengan refresh & copy, tombol Retry/Cancel pipeline, auto-refresh saat build berjalan, serta unduh artifact APK."
     ),
     VersionLog(
         version = "v1.0.0 (Build 1)",
@@ -186,6 +196,17 @@ object GitLabApi {
         }
     }
 
+    suspend fun getBranches(token: String, projectId: Long): List<String> =
+        withContext(Dispatchers.IO) {
+            val (code, text) = request(
+                token,
+                "/projects/$projectId/repository/branches?per_page=50"
+            )
+            if (code !in 200..299) throw Exception("HTTP $code: $text")
+            val arr = JSONArray(text)
+            (0 until arr.length()).map { arr.getJSONObject(it).getString("name") }
+        }
+
     suspend fun getTree(
         token: String,
         projectId: Long,
@@ -193,9 +214,10 @@ object GitLabApi {
         path: String = ""
     ): List<GlTreeItem> = withContext(Dispatchers.IO) {
         val encPath = URLEncoder.encode(path, "UTF-8")
+        val encBranch = URLEncoder.encode(branch, "UTF-8")
         val (code, text) = request(
             token,
-            "/projects/$projectId/repository/tree?ref=$branch&path=$encPath&per_page=100"
+            "/projects/$projectId/repository/tree?ref=$encBranch&path=$encPath&per_page=100"
         )
         if (code !in 200..299) throw Exception("HTTP $code: $text")
         val arr = JSONArray(text)
@@ -212,12 +234,36 @@ object GitLabApi {
         filePath: String
     ): String = withContext(Dispatchers.IO) {
         val enc = URLEncoder.encode(filePath, "UTF-8")
+        val encBranch = URLEncoder.encode(branch, "UTF-8")
         val (code, text) = request(
             token,
-            "/projects/$projectId/repository/files/$enc/raw?ref=$branch"
+            "/projects/$projectId/repository/files/$enc/raw?ref=$encBranch"
         )
         if (code !in 200..299) throw Exception("HTTP $code: $text")
         text
+    }
+
+    suspend fun createFile(
+        token: String,
+        projectId: Long,
+        branch: String,
+        filePath: String,
+        content: String,
+        message: String
+    ): Unit = withContext(Dispatchers.IO) {
+        val enc = URLEncoder.encode(filePath, "UTF-8")
+        val json = JSONObject().apply {
+            put("branch", branch)
+            put("content", content)
+            put("commit_message", message)
+        }.toString()
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/repository/files/$enc",
+            "POST",
+            json
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
     }
 
     suspend fun updateFile(
@@ -243,6 +289,27 @@ object GitLabApi {
         if (code !in 200..299) throw Exception("HTTP $code: $text")
     }
 
+    suspend fun deleteFile(
+        token: String,
+        projectId: Long,
+        branch: String,
+        filePath: String,
+        message: String
+    ): Unit = withContext(Dispatchers.IO) {
+        val enc = URLEncoder.encode(filePath, "UTF-8")
+        val json = JSONObject().apply {
+            put("branch", branch)
+            put("commit_message", message)
+        }.toString()
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/repository/files/$enc",
+            "DELETE",
+            json
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+    }
+
     suspend fun getPipelines(token: String, projectId: Long): List<GlPipeline> =
         withContext(Dispatchers.IO) {
             val (code, text) = request(token, "/projects/$projectId/pipelines?per_page=20")
@@ -261,9 +328,10 @@ object GitLabApi {
 
     suspend fun triggerPipeline(token: String, projectId: Long, branch: String): GlPipeline =
         withContext(Dispatchers.IO) {
+            val encBranch = URLEncoder.encode(branch, "UTF-8")
             val (code, text) = request(
                 token,
-                "/projects/$projectId/pipeline?ref=$branch",
+                "/projects/$projectId/pipeline?ref=$encBranch",
                 "POST",
                 "{}"
             )
@@ -375,8 +443,14 @@ fun LabPilotApp() {
 
     var token by remember { mutableStateOf(prefs.getString("pat", "") ?: "") }
     var activeProject by remember { mutableStateOf<GlProject?>(null) }
+    var activeBranch by remember { mutableStateOf("main") }
+    var branches by remember { mutableStateOf<List<String>>(emptyList()) }
+    var branchMenuExpanded by remember { mutableStateOf(false) }
+
     var tabIndex by remember { mutableIntStateOf(0) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var showNewFileDialog by remember { mutableStateOf(false) }
+    var fileToDelete by remember { mutableStateOf<GlTreeItem?>(null) }
 
     var projects by remember { mutableStateOf<List<GlProject>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -409,12 +483,20 @@ fun LabPilotApp() {
         }
     }
 
-    fun loadTree(proj: GlProject, path: String) {
+    fun loadBranches(proj: GlProject) {
+        scope.launch {
+            runCatching {
+                branches = GitLabApi.getBranches(token, proj.id)
+            }
+        }
+    }
+
+    fun loadTree(proj: GlProject, path: String, branch: String = activeBranch) {
         scope.launch {
             loading = true
             errorMsg = null
             try {
-                treeItems = GitLabApi.getTree(token, proj.id, proj.defaultBranch, path)
+                treeItems = GitLabApi.getTree(token, proj.id, branch, path)
                 currentPath = path
             } catch (e: Exception) {
                 errorMsg = e.message
@@ -490,7 +572,6 @@ fun LabPilotApp() {
         }
     }
 
-    // Auto-refresh saat ada pipeline aktif di tab Pipelines
     val hasActivePipeline = pipelines.any {
         it.status.lowercase() in listOf("running", "pending", "created", "preparing")
     }
@@ -534,6 +615,134 @@ fun LabPilotApp() {
         AboutDialog(onDismiss = { showAboutDialog = false })
     }
 
+    if (showNewFileDialog && activeProject != null) {
+        val proj = activeProject!!
+        var newFileName by remember { mutableStateOf("") }
+        var newFileContent by remember { mutableStateOf("") }
+        var newCommitMsg by remember { mutableStateOf("feat: add new file via LabPilot") }
+        AlertDialog(
+            onDismissRequest = { showNewFileDialog = false },
+            title = { Text("Buat File Baru") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Folder: /${currentPath.ifBlank { "" }} • Branch: $activeBranch",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = newFileName,
+                        onValueChange = { newFileName = it },
+                        label = { Text("Nama file (misal notes.txt)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newFileContent,
+                        onValueChange = { newFileContent = it },
+                        label = { Text("Isi file awal") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(120.dp),
+                        textStyle = LocalTextStyle.current.copy(fontFamily = FontFamily.Monospace)
+                    )
+                    OutlinedTextField(
+                        value = newCommitMsg,
+                        onValueChange = { newCommitMsg = it },
+                        label = { Text("Commit message") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val trimmed = newFileName.trim().trimStart('/')
+                    if (trimmed.isBlank()) {
+                        Toast.makeText(context, "Nama file wajib diisi", Toast.LENGTH_SHORT).show()
+                        return@Button
+                    }
+                    val fullPath = if (currentPath.isBlank()) trimmed else "$currentPath/$trimmed"
+                    showNewFileDialog = false
+                    scope.launch {
+                        loading = true
+                        errorMsg = null
+                        try {
+                            GitLabApi.createFile(
+                                token,
+                                proj.id,
+                                activeBranch,
+                                fullPath,
+                                newFileContent,
+                                newCommitMsg.ifBlank { "Create $trimmed" }
+                            )
+                            Toast.makeText(context, "File dibuat: $trimmed", Toast.LENGTH_SHORT).show()
+                            loadTree(proj, currentPath)
+                        } catch (e: Exception) {
+                            errorMsg = e.message
+                        } finally {
+                            loading = false
+                        }
+                    }
+                }) { Text("Buat & Commit") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewFileDialog = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    if (fileToDelete != null && activeProject != null) {
+        val proj = activeProject!!
+        val target = fileToDelete!!
+        var delMsg by remember(target) { mutableStateOf("chore: delete ${target.name}") }
+        AlertDialog(
+            onDismissRequest = { fileToDelete = null },
+            title = { Text("Hapus File?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "File \"${target.path}\" akan dihapus dari branch \"$activeBranch\".",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = delMsg,
+                        onValueChange = { delMsg = it },
+                        label = { Text("Commit message") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    fileToDelete = null
+                    scope.launch {
+                        loading = true
+                        errorMsg = null
+                        try {
+                            GitLabApi.deleteFile(
+                                token,
+                                proj.id,
+                                activeBranch,
+                                target.path,
+                                delMsg.ifBlank { "Delete ${target.name}" }
+                            )
+                            Toast.makeText(context, "File dihapus", Toast.LENGTH_SHORT).show()
+                            loadTree(proj, currentPath)
+                        } catch (e: Exception) {
+                            errorMsg = e.message
+                        } finally {
+                            loading = false
+                        }
+                    }
+                }) { Text("Hapus") }
+            },
+            dismissButton = {
+                TextButton(onClick = { fileToDelete = null }) { Text("Batal") }
+            }
+        )
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -558,6 +767,9 @@ fun LabPilotApp() {
                 },
                 actions = {
                     if (activeProject != null && tabIndex == 1 && editingFile == null) {
+                        IconButton(onClick = { showNewFileDialog = true }) {
+                            Icon(Icons.Default.Add, contentDescription = "Buat File Baru")
+                        }
                         IconButton(onClick = { loadTree(activeProject!!, currentPath) }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh Files")
                         }
@@ -668,11 +880,14 @@ fun LabPilotApp() {
                                 leadingContent = { Icon(Icons.Default.Folder, null) },
                                 modifier = Modifier.clickable {
                                     activeProject = p
+                                    activeBranch = p.defaultBranch
+                                    branches = listOf(p.defaultBranch)
                                     editingFile = null
                                     currentPath = ""
                                     selectedPipeline = null
                                     viewingJob = null
-                                    loadTree(p, "")
+                                    loadBranches(p)
+                                    loadTree(p, "", p.defaultBranch)
                                     tabIndex = 1
                                 }
                             )
@@ -697,7 +912,10 @@ fun LabPilotApp() {
                                 IconButton(onClick = { editingFile = null }) {
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
                                 }
-                                Text(editingFile!!, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${editingFile!!} ($activeBranch)",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
                             }
                             OutlinedTextField(
                                 value = fileContent,
@@ -725,7 +943,7 @@ fun LabPilotApp() {
                                             GitLabApi.updateFile(
                                                 token,
                                                 proj.id,
-                                                proj.defaultBranch,
+                                                activeBranch,
                                                 editingFile!!,
                                                 fileContent,
                                                 commitMsg
@@ -753,6 +971,43 @@ fun LabPilotApp() {
                         }
                     } else {
                         Column(Modifier.fillMaxSize()) {
+                            // Bar pemilih Branch & path aktif
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Box {
+                                    OutlinedButton(onClick = { branchMenuExpanded = true }) {
+                                        Text("Branch: $activeBranch")
+                                        Icon(Icons.Default.ArrowDropDown, null)
+                                    }
+                                    DropdownMenu(
+                                        expanded = branchMenuExpanded,
+                                        onDismissRequest = { branchMenuExpanded = false }
+                                    ) {
+                                        val list = if (branches.isEmpty()) listOf(activeBranch) else branches
+                                        list.forEach { b ->
+                                            DropdownMenuItem(
+                                                text = { Text(b) },
+                                                onClick = {
+                                                    branchMenuExpanded = false
+                                                    activeBranch = b
+                                                    loadTree(proj, "", b)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    "/${currentPath.ifBlank { "" }}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            HorizontalDivider()
                             if (currentPath.isNotBlank()) {
                                 ListItem(
                                     headlineContent = { Text(".. (kembali)") },
@@ -775,6 +1030,16 @@ fun LabPilotApp() {
                                                 null
                                             )
                                         },
+                                        trailingContent = {
+                                            if (item.type != "tree") {
+                                                IconButton(onClick = { fileToDelete = item }) {
+                                                    Icon(
+                                                        Icons.Default.Delete,
+                                                        contentDescription = "Hapus file"
+                                                    )
+                                                }
+                                            }
+                                        },
                                         modifier = Modifier.clickable {
                                             if (item.type == "tree") {
                                                 loadTree(proj, item.path)
@@ -786,7 +1051,7 @@ fun LabPilotApp() {
                                                         fileContent = GitLabApi.getFileRaw(
                                                             token,
                                                             proj.id,
-                                                            proj.defaultBranch,
+                                                            activeBranch,
                                                             item.path
                                                         )
                                                         editingFile = item.path
@@ -939,7 +1204,7 @@ fun LabPilotApp() {
                                             GitLabApi.triggerPipeline(
                                                 token,
                                                 proj.id,
-                                                proj.defaultBranch
+                                                activeBranch
                                             )
                                             Toast.makeText(
                                                 context,
@@ -958,7 +1223,7 @@ fun LabPilotApp() {
                             ) {
                                 Icon(Icons.Default.PlayArrow, null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Run Pipeline (${proj.defaultBranch})")
+                                Text("Run Pipeline ($activeBranch)")
                             }
                             Spacer(Modifier.height(10.dp))
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1117,6 +1382,13 @@ fun LabPilotApp() {
 
 @Composable
 fun AboutDialog(onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val assetChangelog = remember {
+        runCatching {
+            context.assets.open("CHANGELOG.md").bufferedReader().use { it.readText() }
+        }.getOrNull()
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("About LabPilot") },
@@ -1147,14 +1419,23 @@ fun AboutDialog(onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
-                VERSION_HISTORY.forEach { log ->
-                    Column {
-                        Text(
-                            "${log.version} — ${log.title}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(log.detail, style = MaterialTheme.typography.bodySmall)
+                if (!assetChangelog.isNullOrBlank()) {
+                    Text(
+                        assetChangelog,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp
+                    )
+                } else {
+                    VERSION_HISTORY.forEach { log ->
+                        Column {
+                            Text(
+                                "${log.version} — ${log.title}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(log.detail, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }

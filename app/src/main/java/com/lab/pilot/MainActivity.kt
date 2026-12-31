@@ -17,7 +17,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -155,6 +154,11 @@ data class VersionLog(
 private val VERSION_HISTORY = listOf(
     VersionLog(
         version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+        title = "Log Cleaner & Modularisasi Awal",
+        detail = "Pisah layar log ke LogViewerScreen.kt: tambah pembersih kode warna ANSI, filter cepat ERROR/FAILED dengan hitungan baris, pencarian di log, serta tombol lompat Ke Atas / Ke Bawah."
+    ),
+    VersionLog(
+        version = "v1.4.0",
         title = "Fix Tombol Back",
         detail = "Navigasi tombol back bertahap antar tab/halaman dan konfirmasi tekan 2 kali dalam 2 detik untuk keluar dari aplikasi."
     ),
@@ -1106,8 +1110,9 @@ fun LabPilotApp() {
                         if (viewingJob != null) {
                             IconButton(onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("GitLab Job Log", jobLogText))
-                                Toast.makeText(context, "Log disalin", Toast.LENGTH_SHORT).show()
+                                val cleaned = LogCleaner.clean(jobLogText, stripAnsi = true)
+                                cm.setPrimaryClip(ClipData.newPlainText("GitLab Job Log", cleaned))
+                                Toast.makeText(context, "Log bersih disalin", Toast.LENGTH_SHORT).show()
                             }) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = "Salin Log")
                             }
@@ -1407,52 +1412,12 @@ fun LabPilotApp() {
                         }
                     } else if (viewingJob != null) {
                         val job = viewingJob!!
-                        Column(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                "Stage: ${job.stage} • Status: ${job.status.uppercase()}",
-                                color = statusColor(job.status),
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Card(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = Color(0xFF11111B)
-                                )
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .verticalScroll(rememberScrollState())
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(10.dp)
-                                ) {
-                                    Text(
-                                        text = jobLogText,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 11.sp,
-                                        color = Color(0xFFCDD6F4)
-                                    )
-                                }
-                            }
-                            if (job.hasArtifacts) {
-                                Button(
-                                    onClick = { downloadArtifact(proj, job) },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(Icons.Default.Download, null)
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Unduh Artifact (ZIP/APK)")
-                                }
-                            }
-                        }
+                        LogViewerScreen(
+                            job = job,
+                            rawLog = jobLogText,
+                            statusColorValue = statusColor(job.status),
+                            onDownloadArtifact = { downloadArtifact(proj, job) }
+                        )
                     } else if (selectedPipeline != null) {
                         val pl = selectedPipeline!!
                         Column(

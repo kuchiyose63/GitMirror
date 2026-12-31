@@ -1,31 +1,7 @@
-import java.io.FileInputStream
-import java.util.Properties
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
-
-val versionPropsFile = rootProject.file("version.properties")
-val versionProps = Properties()
-if (versionPropsFile.exists()) {
-    versionProps.load(FileInputStream(versionPropsFile))
-}
-val vMajor = versionProps.getProperty("VERSION_MAJOR", "1").toInt()
-val vMinor = versionProps.getProperty("VERSION_MINOR", "0").toInt()
-val vPatch = versionProps.getProperty("VERSION_PATCH", "0").toInt()
-val vCode = versionProps.getProperty("VERSION_CODE", "1").toInt()
-val vName = "$vMajor.$vMinor.$vPatch"
-
-val keystoreFilePath = System.getenv("KEYSTORE_FILE")
-val keystorePassword = System.getenv("KEYSTORE_PASSWORD")
-val keyAliasEnv = System.getenv("KEY_ALIAS")
-val keyPasswordEnv = System.getenv("KEY_PASSWORD")
-val hasReleaseKeystore = !keystoreFilePath.isNullOrBlank() &&
-    !keystorePassword.isNullOrBlank() &&
-    !keyAliasEnv.isNullOrBlank() &&
-    !keyPasswordEnv.isNullOrBlank() &&
-    file(keystoreFilePath).exists()
 
 android {
     namespace = "com.lab.pilot"
@@ -35,19 +11,28 @@ android {
         applicationId = "com.lab.pilot"
         minSdk = 24
         targetSdk = 34
-        versionCode = vCode
-        versionName = vName
+        versionCode = 1
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
     }
 
+    val keystoreFile = file("release.keystore")
+    val keystorePasswordEnv = System.getenv("KEYSTORE_PASSWORD")
+        ?: System.getenv("STORE_PASSWORD")
+    val keyAliasEnv = System.getenv("KEY_ALIAS")
+    val keyPasswordEnv = System.getenv("KEY_PASSWORD") ?: keystorePasswordEnv
+
     signingConfigs {
-        if (hasReleaseKeystore) {
+        if (keystoreFile.exists() &&
+            !keystorePasswordEnv.isNullOrBlank() &&
+            !keyAliasEnv.isNullOrBlank()
+        ) {
             create("release") {
-                storeFile = file(keystoreFilePath!!)
-                storePassword = keystorePassword
+                storeFile = keystoreFile
+                storePassword = keystorePasswordEnv
                 keyAlias = keyAliasEnv
                 keyPassword = keyPasswordEnv
             }
@@ -62,8 +47,9 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            if (hasReleaseKeystore) {
-                signingConfig = signingConfigs.getByName("release")
+            val releaseSigning = signingConfigs.findByName("release")
+            if (releaseSigning != null) {
+                signingConfig = releaseSigning
             }
         }
         getByName("debug") {

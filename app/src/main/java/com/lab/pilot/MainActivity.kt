@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
@@ -149,6 +150,8 @@ fun LabPilotApp() {
 
     var showVariables by remember { mutableStateOf(false) }
     var varsRefreshTick by remember { mutableIntStateOf(0) }
+    var showMirrorImport by remember { mutableStateOf(false) }
+    var mirrorRefreshTick by remember { mutableIntStateOf(0) }
 
     var projects by remember { mutableStateOf<List<GlProject>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
@@ -271,22 +274,17 @@ fun LabPilotApp() {
                 onStatus = { statusBanner = it }
             )) {
                 is ArtifactResult.ReadyToInstall -> {
-                    if (res.apkFiles.size == 1) {
-                        triggerApkInstall(res.apkFiles.first())
-                    } else {
-                        apkPickerList = res.apkFiles
-                    }
+                    if (res.apkFiles.size == 1) triggerApkInstall(res.apkFiles.first())
+                    else apkPickerList = res.apkFiles
                 }
                 is ArtifactResult.NoApkFound -> {
                     Toast.makeText(
                         context,
-                        "Tidak ada file .apk di dalam ZIP. Gunakan tombol Unduh ZIP.",
+                        "Tidak ada file .apk di dalam ZIP. Gunakan tombol ZIP.",
                         Toast.LENGTH_LONG
                     ).show()
                 }
-                is ArtifactResult.Error -> {
-                    errorMsg = res.message
-                }
+                is ArtifactResult.Error -> errorMsg = res.message
             }
             statusBanner = null
             loading = false
@@ -311,6 +309,7 @@ fun LabPilotApp() {
         when {
             branchMenuExpanded -> branchMenuExpanded = false
             apkPickerList.isNotEmpty() -> apkPickerList = emptyList()
+            tabIndex == 0 && showMirrorImport -> showMirrorImport = false
             tabIndex == 2 && showVariables -> showVariables = false
             tabIndex == 2 && viewingJob != null -> viewingJob = null
             tabIndex == 2 && selectedPipeline != null -> selectedPipeline = null
@@ -342,20 +341,13 @@ fun LabPilotApp() {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     apkPickerList.forEach { file ->
                         OutlinedButton(
-                            onClick = {
-                                apkPickerList = emptyList()
-                                triggerApkInstall(file)
-                            },
+                            onClick = { apkPickerList = emptyList(); triggerApkInstall(file) },
                             modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(file.name)
-                        }
+                        ) { Text(file.name) }
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { apkPickerList = emptyList() }) { Text("Tutup") }
-            }
+            confirmButton = { TextButton(onClick = { apkPickerList = emptyList() }) { Text("Tutup") } }
         )
     }
 
@@ -507,6 +499,7 @@ fun LabPilotApp() {
             TopAppBar(
                 title = {
                     val label = when {
+                        tabIndex == 0 && showMirrorImport -> "Import & Mirror"
                         showVariables && tabIndex == 2 -> "CI/CD Variables"
                         viewingJob != null && tabIndex == 2 -> "Log: ${viewingJob!!.name}"
                         selectedPipeline != null && tabIndex == 2 -> "Jobs #${selectedPipeline!!.id}"
@@ -515,7 +508,9 @@ fun LabPilotApp() {
                     Text(label)
                 },
                 navigationIcon = {
-                    if (showVariables && tabIndex == 2) {
+                    if (tabIndex == 0 && showMirrorImport) {
+                        IconButton(onClick = { showMirrorImport = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali") }
+                    } else if (showVariables && tabIndex == 2) {
                         IconButton(onClick = { showVariables = false }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali") }
                     } else if (viewingJob != null && tabIndex == 2) {
                         IconButton(onClick = { viewingJob = null }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Kembali") }
@@ -524,7 +519,14 @@ fun LabPilotApp() {
                     }
                 },
                 actions = {
-                    if (activeProject != null && tabIndex == 1 && editingFile == null) {
+                    if (tabIndex == 0 && token.isNotBlank()) {
+                        if (showMirrorImport) {
+                            IconButton(onClick = { mirrorRefreshTick++ }) { Icon(Icons.Default.Refresh, "Refresh Status") }
+                        } else {
+                            IconButton(onClick = { showMirrorImport = true }) { Icon(Icons.Default.CloudDownload, "Import & Mirror") }
+                            IconButton(onClick = { loadProjects(token) }) { Icon(Icons.Default.Refresh, "Refresh Projects") }
+                        }
+                    } else if (activeProject != null && tabIndex == 1 && editingFile == null) {
                         IconButton(onClick = { showNewFileDialog = true }) { Icon(Icons.Default.Add, "Buat File Baru") }
                         IconButton(onClick = { loadTree(activeProject!!, currentPath) }) { Icon(Icons.Default.Refresh, "Refresh Files") }
                     } else if (activeProject != null && tabIndex == 2) {
@@ -542,8 +544,6 @@ fun LabPilotApp() {
                         } else {
                             IconButton(onClick = { loadPipelines(activeProject!!) }) { Icon(Icons.Default.Refresh, "Refresh Pipelines") }
                         }
-                    } else if (tabIndex == 0 && token.isNotBlank()) {
-                        IconButton(onClick = { loadProjects(token) }) { Icon(Icons.Default.Refresh, "Refresh Projects") }
                     }
                     IconButton(onClick = { showAboutDialog = true }) { Icon(Icons.Default.Info, "About & Version History") }
                 }
@@ -551,7 +551,12 @@ fun LabPilotApp() {
         },
         bottomBar = {
             NavigationBar {
-                NavigationBarItem(selected = tabIndex == 0, onClick = { tabIndex = 0 }, icon = { Icon(Icons.Default.FolderSpecial, null) }, label = { Text("Projects") })
+                NavigationBarItem(
+                    selected = tabIndex == 0,
+                    onClick = { tabIndex = 0; showMirrorImport = false },
+                    icon = { Icon(Icons.Default.FolderSpecial, null) },
+                    label = { Text("Projects") }
+                )
                 NavigationBarItem(
                     selected = tabIndex == 1,
                     onClick = { tabIndex = 1; activeProject?.let { if (treeItems.isEmpty()) loadTree(it, "") } },
@@ -571,12 +576,7 @@ fun LabPilotApp() {
         Column(modifier = Modifier.padding(padding).fillMaxSize()) {
             if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             statusBanner?.let {
-                Text(
-                    text = it,
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                )
+                Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
             }
             errorMsg?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) }
 
@@ -592,27 +592,56 @@ fun LabPilotApp() {
             }
 
             when (tabIndex) {
-                0 -> LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    items(projects) { p ->
-                        ListItem(
-                            headlineContent = { Text(p.name) },
-                            supportingContent = { Text("${p.pathWithNs} • ${p.defaultBranch}") },
-                            leadingContent = { Icon(Icons.Default.Folder, null) },
-                            modifier = Modifier.clickable {
-                                activeProject = p
-                                activeBranch = p.defaultBranch
-                                branches = listOf(p.defaultBranch)
-                                editingFile = null
-                                currentPath = ""
-                                selectedPipeline = null
-                                viewingJob = null
-                                showVariables = false
-                                loadBranches(p)
-                                loadTree(p, "", p.defaultBranch)
-                                tabIndex = 1
+                0 -> if (showMirrorImport) {
+                    MirrorImportScreen(
+                        token = token,
+                        activeProject = activeProject,
+                        refreshTrigger = mirrorRefreshTick,
+                        onImportSuccess = { created ->
+                            activeProject = created
+                            activeBranch = created.defaultBranch
+                            loadProjects(token)
+                        }
+                    )
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { showMirrorImport = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.CloudDownload, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Import GitHub / Setting Mirroring")
                             }
-                        )
+                        }
                         HorizontalDivider()
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            items(projects) { p ->
+                                ListItem(
+                                    headlineContent = { Text(p.name) },
+                                    supportingContent = { Text("${p.pathWithNs} • ${p.defaultBranch}") },
+                                    leadingContent = { Icon(Icons.Default.Folder, null) },
+                                    modifier = Modifier.clickable {
+                                        activeProject = p
+                                        activeBranch = p.defaultBranch
+                                        branches = listOf(p.defaultBranch)
+                                        editingFile = null
+                                        currentPath = ""
+                                        selectedPipeline = null
+                                        viewingJob = null
+                                        showVariables = false
+                                        loadBranches(p)
+                                        loadTree(p, "", p.defaultBranch)
+                                        tabIndex = 1
+                                    }
+                                )
+                                HorizontalDivider()
+                            }
+                        }
                     }
                 }
 
@@ -714,11 +743,7 @@ fun LabPilotApp() {
                     if (proj == null) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Pilih proyek dulu di tab Projects") }
                     } else if (showVariables) {
-                        VariablesScreen(
-                            token = token,
-                            project = proj,
-                            refreshTrigger = varsRefreshTick
-                        )
+                        VariablesScreen(token = token, project = proj, refreshTrigger = varsRefreshTick)
                     } else if (viewingJob != null) {
                         val job = viewingJob!!
                         LogViewerScreen(
@@ -762,10 +787,7 @@ fun LabPilotApp() {
                         }
                     } else {
                         Column(Modifier.fillMaxSize().padding(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = {
                                         scope.launch {
@@ -859,7 +881,8 @@ fun LabPilotApp() {
                                 onClick = {
                                     SecureStorage.clearToken(prefs)
                                     token = ""; projects = emptyList(); activeProject = null
-                                    selectedPipeline = null; viewingJob = null; showVariables = false
+                                    selectedPipeline = null; viewingJob = null
+                                    showVariables = false; showMirrorImport = false
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("Hapus Token") }

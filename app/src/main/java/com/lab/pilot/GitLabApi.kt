@@ -1,0 +1,267 @@
+package com.lab.pilot
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.OutputStreamWriter
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+
+object GitLabApi {
+    private const val BASE = "https://gitlab.com/api/v4"
+
+    private fun request(
+        token: String,
+        endpoint: String,
+        method: String = "GET",
+        body: String? = null
+    ): Pair<Int, String> {
+        val conn = (URL("$BASE$endpoint").openConnection() as HttpURLConnection).apply {
+            requestMethod = method
+            setRequestProperty("PRIVATE-TOKEN", token)
+            setRequestProperty("Accept", "application/json")
+            connectTimeout = 15000
+            readTimeout = 25000
+            if (body != null) {
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                OutputStreamWriter(outputStream).use { it.write(body) }
+            }
+        }
+        val code = conn.responseCode
+        val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        conn.disconnect()
+        return code to text
+    }
+
+    suspend fun getProjects(token: String): List<GlProject> = withContext(Dispatchers.IO) {
+        val (code, text) = request(token, "/projects?membership=true&simple=true&per_page=50")
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+        val arr = JSONArray(text)
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            GlProject(
+                id = o.getLong("id"),
+                name = o.getString("name"),
+                pathWithNs = o.getString("path_with_namespace"),
+                defaultBranch = o.optString("default_branch", "main").ifBlank { "main" }
+            )
+        }
+    }
+
+    suspend fun getBranches(token: String, projectId: Long): List<String> =
+        withContext(Dispatchers.IO) {
+            val (code, text) = request(
+                token,
+                "/projects/$projectId/repository/branches?per_page=50"
+            )
+            if (code !in 200..299) throw Exception("HTTP $code: $text")
+            val arr = JSONArray(text)
+            (0 until arr.length()).map { arr.getJSONObject(it).getString("name") }
+        }
+
+    suspend fun getTree(
+        token: String,
+        projectId: Long,
+        branch: String,
+        path: String = ""
+    ): List<GlTreeItem> = withContext(Dispatchers.IO) {
+        val encPath = URLEncoder.encode(path, "UTF-8")
+        val encBranch = URLEncoder.encode(branch, "UTF-8")
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/repository/tree?ref=$encBranch&path=$encPath&per_page=100"
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+        val arr = JSONArray(text)
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            GlTreeItem(o.getString("name"), o.getString("path"), o.getString("type"))
+        }
+    }
+
+    suspend fun getFileRaw(
+        token: String,
+        projectId: Long,
+        branch: String,
+        filePath: String
+    ): String = withContext(Dispatchers.IO) {
+        val enc = URLEncoder.encode(filePath, "UTF-8")
+        val encBranch = URLEncoder.encode(branch, "UTF-8")
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/repository/files/$enc/raw?ref=$encBranch"
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+        text
+    }
+
+    suspend fun createFile(
+        token: String,
+        projectId: Long,
+        branch: String,
+        filePath: String,
+        content: String,
+        message: String
+    ): Unit = withContext(Dispatchers.IO) {
+        val enc = URLEncoder.encode(filePath, "UTF-8")
+        val json = JSONObject().apply {
+            put("branch", branch)
+            put("content", content)
+            put("commit_message", message)
+        }.toString()
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/repository/files/$enc",
+            "POST",
+            json
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+    }
+
+    suspend fun updateFile(
+        token: String,
+        projectId: Long,
+        branch: String,
+        filePath: String,
+        content: String,
+        message: String
+    ): Unit = withContext(Dispatchers.IO) {
+        val enc = URLEncoder.encode(filePath, "UTF-8")
+        val json = JSONObject().apply {
+            put("branch", branch)
+            put("content", content)
+            put("commit_message", message)
+        }.toString()
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/repository/files/$enc",
+            "PUT",
+            json
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+    }
+
+    suspend fun deleteFile(
+        token: String,
+        projectId: Long,
+        branch: String,
+        filePath: String,
+        message: String
+    ): Unit = withContext(Dispatchers.IO) {
+        val enc = URLEncoder.encode(filePath, "UTF-8")
+        val json = JSONObject().apply {
+            put("branch", branch)
+            put("commit_message", message)
+        }.toString()
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/repository/files/$enc",
+            "DELETE",
+            json
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+    }
+
+    suspend fun getPipelines(token: String, projectId: Long): List<GlPipeline> =
+        withContext(Dispatchers.IO) {
+            val (code, text) = request(token, "/projects/$projectId/pipelines?per_page=20")
+            if (code !in 200..299) throw Exception("HTTP $code: $text")
+            val arr = JSONArray(text)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                GlPipeline(
+                    id = o.getLong("id"),
+                    status = o.getString("status"),
+                    ref = o.getString("ref"),
+                    webUrl = o.getString("web_url")
+                )
+            }
+        }
+
+    suspend fun triggerPipeline(token: String, projectId: Long, branch: String): GlPipeline =
+        withContext(Dispatchers.IO) {
+            val encBranch = URLEncoder.encode(branch, "UTF-8")
+            val (code, text) = request(
+                token,
+                "/projects/$projectId/pipeline?ref=$encBranch",
+                "POST",
+                "{}"
+            )
+            if (code !in 200..299) throw Exception("HTTP $code: $text")
+            val o = JSONObject(text)
+            GlPipeline(
+                o.getLong("id"),
+                o.getString("status"),
+                o.getString("ref"),
+                o.getString("web_url")
+            )
+        }
+
+    suspend fun retryPipeline(token: String, projectId: Long, pipelineId: Long): Unit =
+        withContext(Dispatchers.IO) {
+            val (code, text) = request(
+                token,
+                "/projects/$projectId/pipelines/$pipelineId/retry",
+                "POST",
+                "{}"
+            )
+            if (code !in 200..299) throw Exception("HTTP $code: $text")
+        }
+
+    suspend fun cancelPipeline(token: String, projectId: Long, pipelineId: Long): Unit =
+        withContext(Dispatchers.IO) {
+            val (code, text) = request(
+                token,
+                "/projects/$projectId/pipelines/$pipelineId/cancel",
+                "POST",
+                "{}"
+            )
+            if (code !in 200..299) throw Exception("HTTP $code: $text")
+        }
+
+    suspend fun getPipelineJobs(
+        token: String,
+        projectId: Long,
+        pipelineId: Long
+    ): List<GlJob> = withContext(Dispatchers.IO) {
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/pipelines/$pipelineId/jobs?per_page=50"
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+        val arr = JSONArray(text)
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            val artifactsFile = o.optJSONObject("artifacts_file")
+            GlJob(
+                id = o.getLong("id"),
+                name = o.getString("name"),
+                stage = o.optString("stage", "-"),
+                status = o.getString("status"),
+                hasArtifacts = artifactsFile != null,
+                webUrl = o.optString("web_url", "")
+            )
+        }
+    }
+
+    suspend fun getJobTrace(
+        token: String,
+        projectId: Long,
+        jobId: Long
+    ): String = withContext(Dispatchers.IO) {
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/jobs/$jobId/trace"
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+        text
+    }
+
+    fun getArtifactsUrl(projectId: Long, jobId: Long): String {
+        return "$BASE/projects/$projectId/jobs/$jobId/artifacts"
+    }
+}

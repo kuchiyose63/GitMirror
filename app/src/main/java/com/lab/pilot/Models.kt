@@ -39,6 +39,14 @@ data class GlVariable(
     val environmentScope: String = "*"
 )
 
+data class GlMirrorInfo(
+    val mirror: Boolean,
+    val mirrorTriggerBuilds: Boolean,
+    val importUrl: String,
+    val importStatus: String,
+    val importError: String
+)
+
 data class VersionLog(
     val version: String,
     val title: String,
@@ -48,8 +56,13 @@ data class VersionLog(
 val VERSION_HISTORY = listOf(
     VersionLog(
         version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+        title = "Import GitHub & Mirroring",
+        detail = "Tambah MirrorImportScreen.kt: import repo dari URL GitHub (termasuk opsi repo private & auto-mirror), setting Pull Mirror, dan tombol Sync Now."
+    ),
+    VersionLog(
+        version = "v1.8.0",
         title = "Auto-Extract ZIP & Install APK",
-        detail = "Tambah ArtifactInstaller.kt + FileProvider: unduh artifact ZIP, ekstrak file .apk otomatis, dan langsung buka installer Android dari dalam aplikasi."
+        detail = "Tambah ArtifactInstaller.kt + FileProvider: unduh artifact ZIP, ekstrak file .apk otomatis, dan langsung buka installer Android."
     ),
     VersionLog(
         version = "v1.7.0",

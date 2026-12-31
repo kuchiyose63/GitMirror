@@ -1,0 +1,3 @@
+-keep class com.lab.pilot.** { *; }
+-dontwarn org.json.**
+-keepattributes *Annotation*

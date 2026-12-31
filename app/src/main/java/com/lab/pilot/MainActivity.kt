@@ -84,6 +84,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -154,6 +155,11 @@ data class VersionLog(
 private val VERSION_HISTORY = listOf(
     VersionLog(
         version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+        title = "Fix Tombol Back",
+        detail = "Navigasi tombol back bertahap antar tab/halaman dan konfirmasi tekan 2 kali dalam 2 detik untuk keluar dari aplikasi."
+    ),
+    VersionLog(
+        version = "v1.3.0",
         title = "Enkripsi Token & PIN Lock",
         detail = "Token GitLab (glpat-...) kini dienkripsi via Android Keystore (AES/GCM), ditambah opsi PIN Lock 4-6 digit dengan SHA-256 salted hash dan migrasi otomatis dari token lama."
     ),
@@ -232,7 +238,6 @@ object SecureStorage {
                 String(decrypted, Charsets.UTF_8)
             }.getOrDefault("")
         }
-        // Migrasi otomatis jika sebelumnya tersimpan polos
         val legacy = prefs.getString(PREF_PAT_LEGACY, "") ?: ""
         if (legacy.isNotBlank()) {
             saveToken(prefs, legacy)
@@ -698,6 +703,7 @@ fun LabPilotApp() {
     var branchMenuExpanded by remember { mutableStateOf(false) }
 
     var tabIndex by remember { mutableIntStateOf(0) }
+    var lastBackPressTime by remember { mutableLongStateOf(0L) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showNewFileDialog by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
@@ -839,20 +845,30 @@ fun LabPilotApp() {
         }
     }
 
-    BackHandler(
-        enabled = viewingJob != null ||
-            selectedPipeline != null ||
-            editingFile != null ||
-            (tabIndex == 1 && currentPath.isNotBlank())
-    ) {
+    BackHandler(enabled = true) {
         when {
-            viewingJob != null -> viewingJob = null
-            selectedPipeline != null && tabIndex == 2 -> selectedPipeline = null
-            editingFile != null -> editingFile = null
+            branchMenuExpanded -> branchMenuExpanded = false
+            tabIndex == 2 && viewingJob != null -> viewingJob = null
+            tabIndex == 2 && selectedPipeline != null -> selectedPipeline = null
+            tabIndex == 1 && editingFile != null -> editingFile = null
             tabIndex == 1 && currentPath.isNotBlank() -> {
                 activeProject?.let { proj ->
                     val parent = currentPath.substringBeforeLast('/', "")
                     loadTree(proj, parent)
+                }
+            }
+            tabIndex != 0 -> tabIndex = 0
+            else -> {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressTime < 2000L) {
+                    (context as? ComponentActivity)?.finish()
+                } else {
+                    lastBackPressTime = now
+                    Toast.makeText(
+                        context,
+                        "Tekan kembali sekali lagi untuk keluar",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }

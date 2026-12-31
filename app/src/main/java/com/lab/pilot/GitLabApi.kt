@@ -261,6 +261,81 @@ object GitLabApi {
         text
     }
 
+    suspend fun getVariables(
+        token: String,
+        projectId: Long
+    ): List<GlVariable> = withContext(Dispatchers.IO) {
+        val (code, text) = request(token, "/projects/$projectId/variables?per_page=100")
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+        val arr = JSONArray(text)
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            GlVariable(
+                key = o.getString("key"),
+                value = o.optString("value", ""),
+                protected = o.optBoolean("protected", false),
+                masked = o.optBoolean("masked", false),
+                environmentScope = o.optString("environment_scope", "*")
+            )
+        }
+    }
+
+    suspend fun createVariable(
+        token: String,
+        projectId: Long,
+        variable: GlVariable
+    ): Unit = withContext(Dispatchers.IO) {
+        val json = JSONObject().apply {
+            put("key", variable.key)
+            put("value", variable.value)
+            put("protected", variable.protected)
+            put("masked", variable.masked)
+            put("environment_scope", variable.environmentScope)
+        }.toString()
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/variables",
+            "POST",
+            json
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+    }
+
+    suspend fun updateVariable(
+        token: String,
+        projectId: Long,
+        variable: GlVariable
+    ): Unit = withContext(Dispatchers.IO) {
+        val encKey = URLEncoder.encode(variable.key, "UTF-8")
+        val json = JSONObject().apply {
+            put("value", variable.value)
+            put("protected", variable.protected)
+            put("masked", variable.masked)
+            put("environment_scope", variable.environmentScope)
+        }.toString()
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/variables/$encKey",
+            "PUT",
+            json
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+    }
+
+    suspend fun deleteVariable(
+        token: String,
+        projectId: Long,
+        key: String
+    ): Unit = withContext(Dispatchers.IO) {
+        val encKey = URLEncoder.encode(key, "UTF-8")
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/variables/$encKey",
+            "DELETE"
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+    }
+
     fun getArtifactsUrl(projectId: Long, jobId: Long): String {
         return "$BASE/projects/$projectId/jobs/$jobId/artifacts"
     }

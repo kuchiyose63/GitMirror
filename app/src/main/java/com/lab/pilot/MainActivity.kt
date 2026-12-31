@@ -1,14 +1,19 @@
 package com.lab.pilot
 
+import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.Environment
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,8 +31,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Info
@@ -36,6 +44,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -68,12 +77,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -103,6 +115,15 @@ data class GlPipeline(
     val webUrl: String
 )
 
+data class GlJob(
+    val id: Long,
+    val name: String,
+    val stage: String,
+    val status: String,
+    val hasArtifacts: Boolean,
+    val webUrl: String
+)
+
 data class VersionLog(
     val version: String,
     val title: String,
@@ -112,13 +133,13 @@ data class VersionLog(
 private val VERSION_HISTORY = listOf(
     VersionLog(
         version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
-        title = "Rilis Berjalan",
-        detail = "Adaptive icon vektor, tab Projects/Files/Pipelines/Akun, editor & commit langsung ke GitLab API v4, menu About & Version History."
+        title = "Jobs Log & Download Artifact",
+        detail = "Tambah daftar job per pipeline, viewer log console monospace dengan refresh & copy, tombol Retry/Cancel pipeline, auto-refresh saat build berjalan, serta unduh artifact APK langsung lewat DownloadManager."
     ),
     VersionLog(
         version = "v1.0.0 (Build 1)",
         title = "Inisialisasi Proyek",
-        detail = "Setup kerangka Kotlin Jetpack Compose Material 3, workflow GitHub Actions auto bump versi, auto release, serta dukungan opsional Keystore + R8."
+        detail = "Setup kerangka Kotlin Jetpack Compose Material 3, adaptive icon vektor, tab Projects/Files/Pipelines/Akun, editor & commit GitLab API v4, menu About & Version History."
     )
 )
 
@@ -136,7 +157,7 @@ object GitLabApi {
             setRequestProperty("PRIVATE-TOKEN", token)
             setRequestProperty("Accept", "application/json")
             connectTimeout = 15000
-            readTimeout = 20000
+            readTimeout = 25000
             if (body != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
@@ -255,6 +276,70 @@ object GitLabApi {
                 o.getString("web_url")
             )
         }
+
+    suspend fun retryPipeline(token: String, projectId: Long, pipelineId: Long): Unit =
+        withContext(Dispatchers.IO) {
+            val (code, text) = request(
+                token,
+                "/projects/$projectId/pipelines/$pipelineId/retry",
+                "POST",
+                "{}"
+            )
+            if (code !in 200..299) throw Exception("HTTP $code: $text")
+        }
+
+    suspend fun cancelPipeline(token: String, projectId: Long, pipelineId: Long): Unit =
+        withContext(Dispatchers.IO) {
+            val (code, text) = request(
+                token,
+                "/projects/$projectId/pipelines/$pipelineId/cancel",
+                "POST",
+                "{}"
+            )
+            if (code !in 200..299) throw Exception("HTTP $code: $text")
+        }
+
+    suspend fun getPipelineJobs(
+        token: String,
+        projectId: Long,
+        pipelineId: Long
+    ): List<GlJob> = withContext(Dispatchers.IO) {
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/pipelines/$pipelineId/jobs?per_page=50"
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+        val arr = JSONArray(text)
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            val artifactsFile = o.optJSONObject("artifacts_file")
+            GlJob(
+                id = o.getLong("id"),
+                name = o.getString("name"),
+                stage = o.optString("stage", "-"),
+                status = o.getString("status"),
+                hasArtifacts = artifactsFile != null,
+                webUrl = o.optString("web_url", "")
+            )
+        }
+    }
+
+    suspend fun getJobTrace(
+        token: String,
+        projectId: Long,
+        jobId: Long
+    ): String = withContext(Dispatchers.IO) {
+        val (code, text) = request(
+            token,
+            "/projects/$projectId/jobs/$jobId/trace"
+        )
+        if (code !in 200..299) throw Exception("HTTP $code: $text")
+        text
+    }
+
+    fun getArtifactsUrl(projectId: Long, jobId: Long): String {
+        return "$BASE/projects/$projectId/jobs/$jobId/artifacts"
+    }
 }
 
 class MainActivity : ComponentActivity() {
@@ -267,6 +352,17 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+}
+
+private fun statusColor(status: String): Color {
+    return when (status.lowercase()) {
+        "success" -> Color(0xFF4CAF50)
+        "failed" -> Color(0xFFF44336)
+        "running" -> Color(0xFF2196F3)
+        "pending", "created", "preparing" -> Color(0xFFFFB300)
+        "canceled" -> Color(0xFF9E9E9E)
+        else -> Color(0xFFBDBDBD)
     }
 }
 
@@ -293,6 +389,10 @@ fun LabPilotApp() {
     var commitMsg by remember { mutableStateOf("Update via LabPilot") }
 
     var pipelines by remember { mutableStateOf<List<GlPipeline>>(emptyList()) }
+    var selectedPipeline by remember { mutableStateOf<GlPipeline?>(null) }
+    var pipelineJobs by remember { mutableStateOf<List<GlJob>>(emptyList()) }
+    var viewingJob by remember { mutableStateOf<GlJob?>(null) }
+    var jobLogText by remember { mutableStateOf("") }
 
     fun loadProjects(pat: String) {
         if (pat.isBlank()) return
@@ -324,12 +424,27 @@ fun LabPilotApp() {
         }
     }
 
-    fun loadPipelines(proj: GlProject) {
+    fun loadPipelines(proj: GlProject, silent: Boolean = false) {
+        scope.launch {
+            if (!silent) loading = true
+            errorMsg = null
+            try {
+                pipelines = GitLabApi.getPipelines(token, proj.id)
+            } catch (e: Exception) {
+                errorMsg = e.message
+            } finally {
+                if (!silent) loading = false
+            }
+        }
+    }
+
+    fun loadJobs(proj: GlProject, pl: GlPipeline) {
         scope.launch {
             loading = true
             errorMsg = null
             try {
-                pipelines = GitLabApi.getPipelines(token, proj.id)
+                pipelineJobs = GitLabApi.getPipelineJobs(token, proj.id, pl.id)
+                selectedPipeline = pl
             } catch (e: Exception) {
                 errorMsg = e.message
             } finally {
@@ -338,13 +453,75 @@ fun LabPilotApp() {
         }
     }
 
-    BackHandler(enabled = editingFile != null || (tabIndex == 1 && currentPath.isNotBlank())) {
-        if (editingFile != null) {
-            editingFile = null
-        } else if (tabIndex == 1 && currentPath.isNotBlank()) {
-            activeProject?.let { proj ->
-                val parent = currentPath.substringBeforeLast('/', "")
-                loadTree(proj, parent)
+    fun loadJobLog(proj: GlProject, job: GlJob) {
+        scope.launch {
+            loading = true
+            errorMsg = null
+            try {
+                val trace = GitLabApi.getJobTrace(token, proj.id, job.id)
+                jobLogText = trace.ifBlank { "(Log masih kosong)" }
+                viewingJob = job
+            } catch (e: Exception) {
+                errorMsg = e.message
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    fun downloadArtifact(proj: GlProject, job: GlJob) {
+        try {
+            val url = GitLabApi.getArtifactsUrl(proj.id, job.id)
+            val fileName = "${proj.name}-job${job.id}-artifacts.zip"
+            val req = DownloadManager.Request(Uri.parse(url)).apply {
+                addRequestHeader("PRIVATE-TOKEN", token)
+                setTitle(fileName)
+                setDescription("Mengunduh artifact dari GitLab")
+                setNotificationVisibility(
+                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                )
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
+            }
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            dm.enqueue(req)
+            Toast.makeText(context, "Unduhan dimulai: $fileName", Toast.LENGTH_SHORT).show()
+        } catch (e: Exception) {
+            Toast.makeText(context, "Gagal unduh: ${e.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // Auto-refresh saat ada pipeline aktif di tab Pipelines
+    val hasActivePipeline = pipelines.any {
+        it.status.lowercase() in listOf("running", "pending", "created", "preparing")
+    }
+    LaunchedEffect(tabIndex, activeProject, hasActivePipeline) {
+        val proj = activeProject
+        if (tabIndex == 2 && proj != null && hasActivePipeline) {
+            delay(5000)
+            loadPipelines(proj, silent = true)
+            selectedPipeline?.let { pl ->
+                runCatching {
+                    pipelineJobs = GitLabApi.getPipelineJobs(token, proj.id, pl.id)
+                }
+            }
+        }
+    }
+
+    BackHandler(
+        enabled = viewingJob != null ||
+            selectedPipeline != null ||
+            editingFile != null ||
+            (tabIndex == 1 && currentPath.isNotBlank())
+    ) {
+        when {
+            viewingJob != null -> viewingJob = null
+            selectedPipeline != null && tabIndex == 2 -> selectedPipeline = null
+            editingFile != null -> editingFile = null
+            tabIndex == 1 && currentPath.isNotBlank() -> {
+                activeProject?.let { proj ->
+                    val parent = currentPath.substringBeforeLast('/', "")
+                    loadTree(proj, parent)
+                }
             }
         }
     }
@@ -360,15 +537,50 @@ fun LabPilotApp() {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(activeProject?.name ?: "LabPilot") },
+                title = {
+                    val label = when {
+                        viewingJob != null && tabIndex == 2 -> "Log: ${viewingJob!!.name}"
+                        selectedPipeline != null && tabIndex == 2 -> "Jobs #${selectedPipeline!!.id}"
+                        else -> activeProject?.name ?: "LabPilot"
+                    }
+                    Text(label)
+                },
+                navigationIcon = {
+                    if (viewingJob != null && tabIndex == 2) {
+                        IconButton(onClick = { viewingJob = null }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                        }
+                    } else if (selectedPipeline != null && tabIndex == 2) {
+                        IconButton(onClick = { selectedPipeline = null }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                        }
+                    }
+                },
                 actions = {
                     if (activeProject != null && tabIndex == 1 && editingFile == null) {
                         IconButton(onClick = { loadTree(activeProject!!, currentPath) }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh Files")
                         }
                     } else if (activeProject != null && tabIndex == 2) {
-                        IconButton(onClick = { loadPipelines(activeProject!!) }) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Pipelines")
+                        if (viewingJob != null) {
+                            IconButton(onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("GitLab Job Log", jobLogText))
+                                Toast.makeText(context, "Log disalin", Toast.LENGTH_SHORT).show()
+                            }) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Salin Log")
+                            }
+                            IconButton(onClick = { loadJobLog(activeProject!!, viewingJob!!) }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Log")
+                            }
+                        } else if (selectedPipeline != null) {
+                            IconButton(onClick = { loadJobs(activeProject!!, selectedPipeline!!) }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Jobs")
+                            }
+                        } else {
+                            IconButton(onClick = { loadPipelines(activeProject!!) }) {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Pipelines")
+                            }
                         }
                     } else if (tabIndex == 0 && token.isNotBlank()) {
                         IconButton(onClick = { loadProjects(token) }) {
@@ -458,6 +670,8 @@ fun LabPilotApp() {
                                     activeProject = p
                                     editingFile = null
                                     currentPath = ""
+                                    selectedPipeline = null
+                                    viewingJob = null
                                     loadTree(p, "")
                                     tabIndex = 1
                                 }
@@ -598,6 +812,118 @@ fun LabPilotApp() {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             Text("Pilih proyek dulu di tab Projects")
                         }
+                    } else if (viewingJob != null) {
+                        val job = viewingJob!!
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Stage: ${job.stage} • Status: ${job.status.uppercase()}",
+                                color = statusColor(job.status),
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            Card(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth(),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = Color(0xFF11111B)
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .verticalScroll(rememberScrollState())
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(10.dp)
+                                ) {
+                                    Text(
+                                        text = jobLogText,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        color = Color(0xFFCDD6F4)
+                                    )
+                                }
+                            }
+                            if (job.hasArtifacts) {
+                                Button(
+                                    onClick = { downloadArtifact(proj, job) },
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Download, null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Unduh Artifact (ZIP/APK)")
+                                }
+                            }
+                        }
+                    } else if (selectedPipeline != null) {
+                        val pl = selectedPipeline!!
+                        Column(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Pipeline #${pl.id} • ${pl.status.uppercase()}",
+                                    color = statusColor(pl.status),
+                                    fontWeight = FontWeight.Bold
+                                )
+                                TextButton(onClick = {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(pl.webUrl))
+                                    )
+                                }) { Text("Browser") }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(pipelineJobs) { job ->
+                                    Card(modifier = Modifier.fillMaxWidth()) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Text(
+                                                job.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                "Stage: ${job.stage} • ${job.status.uppercase()}",
+                                                color = statusColor(job.status),
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                            Spacer(Modifier.height(8.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                OutlinedButton(
+                                                    onClick = { loadJobLog(proj, job) },
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Icon(Icons.Default.Terminal, null)
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Log")
+                                                }
+                                                if (job.hasArtifacts) {
+                                                    Button(
+                                                        onClick = { downloadArtifact(proj, job) },
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        Icon(Icons.Default.Download, null)
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Unduh")
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     } else {
                         Column(
                             Modifier
@@ -634,23 +960,73 @@ fun LabPilotApp() {
                                 Spacer(Modifier.width(8.dp))
                                 Text("Run Pipeline (${proj.defaultBranch})")
                             }
-                            Spacer(Modifier.height(12.dp))
-                            LazyColumn {
+                            Spacer(Modifier.height(10.dp))
+                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(pipelines) { pl ->
-                                    ListItem(
-                                        headlineContent = {
-                                            Text("#${pl.id} • ${pl.status.uppercase()}")
-                                        },
-                                        supportingContent = { Text("Branch: ${pl.ref}") },
-                                        trailingContent = {
-                                            TextButton(onClick = {
-                                                context.startActivity(
-                                                    Intent(Intent.ACTION_VIEW, Uri.parse(pl.webUrl))
-                                                )
-                                            }) { Text("Buka") }
-                                        }
+                                    val isActive = pl.status.lowercase() in listOf(
+                                        "running", "pending", "created", "preparing"
                                     )
-                                    HorizontalDivider()
+                                    Card(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { loadJobs(proj, pl) }
+                                    ) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    "#${pl.id} • ${pl.status.uppercase()}",
+                                                    color = statusColor(pl.status),
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    "Branch: ${pl.ref}",
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                TextButton(onClick = { loadJobs(proj, pl) }) {
+                                                    Text("Jobs & Log")
+                                                }
+                                                if (isActive) {
+                                                    TextButton(onClick = {
+                                                        scope.launch {
+                                                            runCatching {
+                                                                GitLabApi.cancelPipeline(token, proj.id, pl.id)
+                                                                loadPipelines(proj)
+                                                            }.onFailure { errorMsg = it.message }
+                                                        }
+                                                    }) {
+                                                        Icon(Icons.Default.Cancel, null)
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Cancel")
+                                                    }
+                                                } else {
+                                                    TextButton(onClick = {
+                                                        scope.launch {
+                                                            runCatching {
+                                                                GitLabApi.retryPipeline(token, proj.id, pl.id)
+                                                                loadPipelines(proj)
+                                                            }.onFailure { errorMsg = it.message }
+                                                        }
+                                                    }) {
+                                                        Icon(Icons.Default.Refresh, null)
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("Retry")
+                                                    }
+                                                }
+                                                TextButton(onClick = {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(pl.webUrl))
+                                                    )
+                                                }) { Text("Buka") }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -696,6 +1072,8 @@ fun LabPilotApp() {
                                     token = ""
                                     projects = emptyList()
                                     activeProject = null
+                                    selectedPipeline = null
+                                    viewingJob = null
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             ) { Text("Hapus Token") }
@@ -748,7 +1126,7 @@ fun AboutDialog(onDismiss: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "Client GitLab ringan untuk kelola repo, edit kode, commit, dan pantau pipeline langsung dari HP.",
+                    "Client GitLab ringan untuk kelola repo, edit kode, commit, pantau job log, dan unduh artifact langsung dari HP.",
                     style = MaterialTheme.typography.bodySmall
                 )
                 HorizontalDivider()

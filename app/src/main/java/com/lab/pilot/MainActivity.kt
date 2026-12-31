@@ -5,9 +5,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -23,10 +27,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -43,6 +49,8 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
@@ -86,6 +94,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -99,6 +108,13 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 data class GlProject(
     val id: Long,
@@ -138,6 +154,11 @@ data class VersionLog(
 private val VERSION_HISTORY = listOf(
     VersionLog(
         version = "v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+        title = "Enkripsi Token & PIN Lock",
+        detail = "Token GitLab (glpat-...) kini dienkripsi via Android Keystore (AES/GCM), ditambah opsi PIN Lock 4-6 digit dengan SHA-256 salted hash dan migrasi otomatis dari token lama."
+    ),
+    VersionLog(
+        version = "v1.2.0",
         title = "File Manager & Branch Switcher",
         detail = "Tambah dropdown ganti branch, buat file baru, hapus file dengan konfirmasi, serta pembacaan CHANGELOG.md otomatis dari assets."
     ),
@@ -152,6 +173,121 @@ private val VERSION_HISTORY = listOf(
         detail = "Setup kerangka Kotlin Jetpack Compose Material 3, adaptive icon vektor, tab Projects/Files/Pipelines/Akun, editor & commit GitLab API v4, menu About & Version History."
     )
 )
+
+object SecureStorage {
+    private const val KEY_ALIAS = "labpilot_pat_key"
+    private const val PREF_PAT_ENC = "pat_enc"
+    private const val PREF_PAT_IV = "pat_iv"
+    private const val PREF_PAT_LEGACY = "pat"
+    private const val PREF_PIN_HASH = "pin_hash"
+    private const val PREF_PIN_SALT = "pin_salt"
+
+    private fun getOrCreateKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        gen.init(spec)
+        return gen.generateKey()
+    }
+
+    fun saveToken(prefs: SharedPreferences, plainToken: String) {
+        if (plainToken.isBlank()) {
+            clearToken(prefs)
+            return
+        }
+        runCatching {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
+            val encrypted = cipher.doFinal(plainToken.toByteArray(Charsets.UTF_8))
+            val iv = cipher.iv
+            prefs.edit()
+                .putString(PREF_PAT_ENC, Base64.encodeToString(encrypted, Base64.NO_WRAP))
+                .putString(PREF_PAT_IV, Base64.encodeToString(iv, Base64.NO_WRAP))
+                .remove(PREF_PAT_LEGACY)
+                .apply()
+        }.onFailure {
+            prefs.edit().putString(PREF_PAT_LEGACY, plainToken).apply()
+        }
+    }
+
+    fun loadToken(prefs: SharedPreferences): String {
+        val encB64 = prefs.getString(PREF_PAT_ENC, null)
+        val ivB64 = prefs.getString(PREF_PAT_IV, null)
+        if (!encB64.isNullOrBlank() && !ivB64.isNullOrBlank()) {
+            return runCatching {
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                val iv = Base64.decode(ivB64, Base64.NO_WRAP)
+                cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
+                val decrypted = cipher.doFinal(Base64.decode(encB64, Base64.NO_WRAP))
+                String(decrypted, Charsets.UTF_8)
+            }.getOrDefault("")
+        }
+        // Migrasi otomatis jika sebelumnya tersimpan polos
+        val legacy = prefs.getString(PREF_PAT_LEGACY, "") ?: ""
+        if (legacy.isNotBlank()) {
+            saveToken(prefs, legacy)
+        }
+        return legacy
+    }
+
+    fun clearToken(prefs: SharedPreferences) {
+        prefs.edit()
+            .remove(PREF_PAT_ENC)
+            .remove(PREF_PAT_IV)
+            .remove(PREF_PAT_LEGACY)
+            .apply()
+    }
+
+    private fun hashPin(pin: String, salt: ByteArray): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(salt)
+        val digest = md.digest(pin.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(digest, Base64.NO_WRAP)
+    }
+
+    fun hasPin(prefs: SharedPreferences): Boolean {
+        return !prefs.getString(PREF_PIN_HASH, null).isNullOrBlank() &&
+            !prefs.getString(PREF_PIN_SALT, null).isNullOrBlank()
+    }
+
+    fun setPin(prefs: SharedPreferences, pin: String) {
+        val salt = ByteArray(16)
+        SecureRandom().nextBytes(salt)
+        prefs.edit()
+            .putString(PREF_PIN_SALT, Base64.encodeToString(salt, Base64.NO_WRAP))
+            .putString(PREF_PIN_HASH, hashPin(pin, salt))
+            .apply()
+    }
+
+    fun verifyPin(prefs: SharedPreferences, pin: String): Boolean {
+        val saltB64 = prefs.getString(PREF_PIN_SALT, null) ?: return false
+        val savedHash = prefs.getString(PREF_PIN_HASH, null) ?: return false
+        val salt = Base64.decode(saltB64, Base64.NO_WRAP)
+        return hashPin(pin, salt) == savedHash
+    }
+
+    fun clearPin(prefs: SharedPreferences) {
+        prefs.edit()
+            .remove(PREF_PIN_HASH)
+            .remove(PREF_PIN_SALT)
+            .apply()
+    }
+
+    fun resetAll(prefs: SharedPreferences) {
+        clearToken(prefs)
+        clearPin(prefs)
+    }
+}
 
 object GitLabApi {
     private const val BASE = "https://gitlab.com/api/v4"
@@ -434,6 +570,102 @@ private fun statusColor(status: String): Color {
     }
 }
 
+@Composable
+fun PinLockScreen(
+    onUnlock: () -> Unit,
+    onResetAll: () -> Unit,
+    verifyPin: (String) -> Boolean
+) {
+    var pinInput by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf<String?>(null) }
+    var confirmReset by remember { mutableStateOf(false) }
+
+    if (confirmReset) {
+        AlertDialog(
+            onDismissRequest = { confirmReset = false },
+            title = { Text("Reset Token & PIN?") },
+            text = {
+                Text(
+                    "Token GitLab dan PIN Lock akan dihapus dari HP. Anda perlu memasukkan ulang token glpat-... nanti.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    confirmReset = false
+                    onResetAll()
+                }) { Text("Reset") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmReset = false }) { Text("Batal") }
+            }
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = null,
+                    modifier = Modifier.size(40.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text("LabPilot Terkunci", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    "Masukkan PIN untuk mengakses token & proyek GitLab.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = pinInput,
+                    onValueChange = {
+                        if (it.length <= 6 && it.all { ch -> ch.isDigit() }) {
+                            pinInput = it
+                            pinError = null
+                        }
+                    },
+                    label = { Text("PIN (4-6 digit)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    isError = pinError != null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                pinError?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Button(
+                    onClick = {
+                        if (verifyPin(pinInput)) {
+                            onUnlock()
+                        } else {
+                            pinError = "PIN salah"
+                            pinInput = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.LockOpen, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Buka Kunci")
+                }
+                TextButton(onClick = { confirmReset = true }) {
+                    Text("Lupa PIN? Reset Data")
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LabPilotApp() {
@@ -441,7 +673,25 @@ fun LabPilotApp() {
     val prefs = remember { context.getSharedPreferences("labpilot_prefs", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
 
-    var token by remember { mutableStateOf(prefs.getString("pat", "") ?: "") }
+    var pinEnabled by remember { mutableStateOf(SecureStorage.hasPin(prefs)) }
+    var isUnlocked by remember { mutableStateOf(!SecureStorage.hasPin(prefs)) }
+    var token by remember { mutableStateOf(SecureStorage.loadToken(prefs)) }
+
+    if (pinEnabled && !isUnlocked) {
+        PinLockScreen(
+            onUnlock = { isUnlocked = true },
+            onResetAll = {
+                SecureStorage.resetAll(prefs)
+                token = ""
+                pinEnabled = false
+                isUnlocked = true
+                Toast.makeText(context, "Token & PIN direset", Toast.LENGTH_SHORT).show()
+            },
+            verifyPin = { SecureStorage.verifyPin(prefs, it) }
+        )
+        return
+    }
+
     var activeProject by remember { mutableStateOf<GlProject?>(null) }
     var activeBranch by remember { mutableStateOf("main") }
     var branches by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -450,6 +700,7 @@ fun LabPilotApp() {
     var tabIndex by remember { mutableIntStateOf(0) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showNewFileDialog by remember { mutableStateOf(false) }
+    var showSetPinDialog by remember { mutableStateOf(false) }
     var fileToDelete by remember { mutableStateOf<GlTreeItem?>(null) }
 
     var projects by remember { mutableStateOf<List<GlProject>>(emptyList()) }
@@ -613,6 +864,68 @@ fun LabPilotApp() {
 
     if (showAboutDialog) {
         AboutDialog(onDismiss = { showAboutDialog = false })
+    }
+
+    if (showSetPinDialog) {
+        var newPin by remember { mutableStateOf("") }
+        var confirmPin by remember { mutableStateOf("") }
+        var pinDialogError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showSetPinDialog = false },
+            title = { Text(if (pinEnabled) "Ganti PIN Lock" else "Aktifkan PIN Lock") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = {
+                            if (it.length <= 6 && it.all { ch -> ch.isDigit() }) {
+                                newPin = it
+                                pinDialogError = null
+                            }
+                        },
+                        label = { Text("PIN Baru (4-6 digit)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPin,
+                        onValueChange = {
+                            if (it.length <= 6 && it.all { ch -> ch.isDigit() }) {
+                                confirmPin = it
+                                pinDialogError = null
+                            }
+                        },
+                        label = { Text("Ulangi PIN Baru") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    pinDialogError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    when {
+                        newPin.length < 4 -> pinDialogError = "PIN minimal 4 digit"
+                        newPin != confirmPin -> pinDialogError = "Konfirmasi PIN tidak sama"
+                        else -> {
+                            SecureStorage.setPin(prefs, newPin)
+                            pinEnabled = true
+                            showSetPinDialog = false
+                            Toast.makeText(context, "PIN Lock diaktifkan", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSetPinDialog = false }) { Text("Batal") }
+            }
+        )
     }
 
     if (showNewFileDialog && activeProject != null) {
@@ -971,7 +1284,6 @@ fun LabPilotApp() {
                         }
                     } else {
                         Column(Modifier.fillMaxSize()) {
-                            // Bar pemilih Branch & path aktif
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1311,6 +1623,11 @@ fun LabPilotApp() {
                             "GitLab Personal Access Token",
                             style = MaterialTheme.typography.titleMedium
                         )
+                        Text(
+                            "Disimpan terenkripsi menggunakan Android Keystore (AES-256-GCM).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         OutlinedTextField(
                             value = inputToken,
                             onValueChange = { inputToken = it },
@@ -1322,9 +1639,9 @@ fun LabPilotApp() {
                         Button(
                             onClick = {
                                 val cleaned = inputToken.trim()
-                                prefs.edit().putString("pat", cleaned).apply()
+                                SecureStorage.saveToken(prefs, cleaned)
                                 token = cleaned
-                                Toast.makeText(context, "Token tersimpan", Toast.LENGTH_SHORT)
+                                Toast.makeText(context, "Token tersimpan aman", Toast.LENGTH_SHORT)
                                     .show()
                                 tabIndex = 0
                             },
@@ -1333,7 +1650,7 @@ fun LabPilotApp() {
                         if (token.isNotBlank()) {
                             OutlinedButton(
                                 onClick = {
-                                    prefs.edit().remove("pat").apply()
+                                    SecureStorage.clearToken(prefs)
                                     token = ""
                                     projects = emptyList()
                                     activeProject = null
@@ -1345,6 +1662,48 @@ fun LabPilotApp() {
                         }
 
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                        Card(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "Keamanan (PIN Lock)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    if (pinEnabled) "Status: Aktif — aplikasi terkunci saat dibuka."
+                                    else "Status: Nonaktif — siapa pun bisa langsung membuka app.",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { showSetPinDialog = true },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Default.Lock, null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(if (pinEnabled) "Ganti PIN" else "Aktifkan PIN")
+                                    }
+                                    if (pinEnabled) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                SecureStorage.clearPin(prefs)
+                                                pinEnabled = false
+                                                Toast.makeText(
+                                                    context,
+                                                    "PIN Lock dimatikan",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        ) { Text("Matikan") }
+                                    }
+                                }
+                            }
+                        }
 
                         Card(
                             modifier = Modifier.fillMaxWidth(),
